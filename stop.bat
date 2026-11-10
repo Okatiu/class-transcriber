@@ -1,0 +1,3 @@
+@echo off
+rem Stops the background transcriber: first the launcher that restarts it, then the watcher.
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='wscript.exe'\" | Where-Object { $_.CommandLine -like '*start_hidden.vbs*' -or $_.CommandLine -like '*class-transcriber.vbs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId; 'Stopped launcher PID ' + $_.ProcessId }; Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" | Where-Object { $_.CommandLine -like '*transcriber.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId; 'Stopped watcher PID ' + $_.ProcessId }"

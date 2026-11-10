@@ -1,0 +1,30 @@
+# Secrets and local settings
+.env
+.env.*
+
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Speech models (2.4 GB, downloaded again when needed)
+models/
+
+# Logs and run state
+*.log
+*.lock
+*.parts.json
+
+# Recordings and transcripts never go in git (they live in Google Drive)
+*.m4a
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.opus
+Recordings/
+Transcripts/
+_versioni/
+
+# Old hand-made copies of the code (git keeps the history now)
+*.bak*
