@@ -318,7 +318,8 @@ def make_extras(rec: Path, whisper_md: Path):
         run_parakeet(normalize_level(x), parakeet)
     gemini = vd / f"{stem}.gemini.txt"
     if not gemini.exists():
-        run_gemini(x, bounds, gemini, vd / f"{stem}.gemini.parts.json")  # Gemini copes with the raw level
+        # Gemini copes with the raw level, but skipped a little less at the raised one (10.7% -> 9.8% word errors)
+        run_gemini(normalize_level(x), bounds, gemini, vd / f"{stem}.gemini.parts.json")
 
     sources = {"gemini-transcribe": timed_lines(gemini.read_text(encoding="utf-8")),
                "parakeet": timed_lines(parakeet.read_text(encoding="utf-8")),
