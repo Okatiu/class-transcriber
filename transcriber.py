@@ -19,6 +19,7 @@ Run:  .venv\\Scripts\\python transcriber.py          (loop forever)
 import argparse
 import atexit
 import gc
+import json
 import logging
 import msvcrt
 import os
@@ -35,7 +36,8 @@ INBOX = Path(r"G:\My Drive\Easy Voice Recorder")
 # A recording goes to the course whose Glossari/ holds its subject (see pick_subject).
 ISMA = Path(r"G:\My Drive\Documenti\Aeronautica Militare\ISMA")
 M2_ROOT = ISMA / "M2" / "Audio to text notes"   # also holds the shared Glossari/materia_attiva.txt
-ROOTS = [M2_ROOT, ISMA / "M1" / "Audio to text notes", ISMA / "M7" / "Audio to text notes"]
+ROOTS = [M2_ROOT, ISMA / "M1" / "Audio to text notes", ISMA / "M7" / "Audio to text notes",
+         ISMA / "Voice recording tests"]         # subject "test": name the recording "test ..." on the phone
 DEFAULT_ROOT = M2_ROOT
 
 MODEL = "large-v2"          # most complete on long lectures (v3 / v3-turbo dropped passages)
@@ -308,8 +310,10 @@ def transcribe(rec: Path):
     subject, prompt, root = pick_subject(rec)
     log.info("Transcribing %s  [materia: %s] ...", rec.relative_to(root.parent), subject or "generica")
     t0 = time.time()
+    # decoded here (16 kHz mono) so the level can be raised: quiet recordings lost speech to the silence filter
+    audio = extra_versions.normalize_level(extra_versions.load_audio(rec))
     segments, info = model.transcribe(
-        str(rec),
+        audio,
         language=LANGUAGE,
         beam_size=5,
         vad_filter=True,                       # skip silence, reduces hallucinations
@@ -323,6 +327,7 @@ def transcribe(rec: Path):
     corrections = load_corrections(subject, root)
     paragraphs = []  # (start, text)
     cur_start, cur_text, last_end, prev = None, [], 0.0, None
+    seg_list = []  # [start, end, text] per segment, for the merge (extra_versions.whisper_lines)
     for s in segments:
         text = s.text.strip()
         # drop empty segments, lone "Grazie." (classic silence hallucination),
@@ -333,6 +338,7 @@ def transcribe(rec: Path):
         text = clean_text(text, corrections)
         if not text:
             continue
+        seg_list.append([round(s.start, 2), round(s.end, 2), text])
         new_para = cur_start is None or (s.start - last_end) > PARAGRAPH_GAP or (s.start - cur_start) > PARAGRAPH_MAX
         if new_para and cur_text:
             paragraphs.append((cur_start, " ".join(cur_text)))
@@ -366,7 +372,10 @@ def transcribe(rec: Path):
     ]
     body = [f"**[{fmt_ts(start)}]** {text}\n" for start, text in paragraphs]
 
-    # write .txt first; the .md is the "done" marker, so write it last (atomically)
+    # write .txt and the segments first; the .md is the "done" marker, so write it last (atomically)
+    seg_file = extra_versions.whisper_segments_path(out_md)
+    seg_file.parent.mkdir(exist_ok=True)
+    seg_file.write_text(json.dumps(seg_list, ensure_ascii=False), encoding="utf-8")
     out_md.with_suffix(".txt").write_text("\n\n".join(t for _, t in paragraphs) + "\n", encoding="utf-8")
     tmp = out_md.with_suffix(".md.tmp")
     tmp.write_text("\n".join(header + body), encoding="utf-8")

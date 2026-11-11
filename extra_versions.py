@@ -43,6 +43,7 @@ PIECE_SECONDS = 600                          # ~10-minute pieces (the length tes
 EXTRAS_SINCE = datetime(2026, 10, 25)        # the watcher only does recordings from this date on
 RETRY_AFTER = 30 * 60                        # after a failure, wait this long before retrying
 SR = 16000
+LEVEL_DBFS = -20                             # level given to Whisper and Parakeet (see normalize_level)
 
 log = logging.getLogger("transcriber")
 
@@ -70,6 +71,16 @@ def load_audio(rec: Path) -> np.ndarray:
         parts = [o.to_ndarray().ravel() for fr in c.decode(audio=0) for o in r.resample(fr)]
         parts += [o.to_ndarray().ravel() for o in r.resample(None)]
     return np.concatenate(parts).astype(np.float32)
+
+
+def normalize_level(x: np.ndarray) -> np.ndarray:
+    """Bring the recording to LEVEL_DBFS RMS (peaks clipped) for the local models.
+    The phone's unprocessed mic records at about -36 dBFS; at that level the silence filters of
+    Parakeet and Whisper threw away much of the speech (2026-11-11 test: Parakeet kept 36% of the words)."""
+    rms = float(np.sqrt((x ** 2).mean())) if len(x) else 0.0
+    if rms < 1e-6:
+        return x
+    return np.clip(x * (10 ** (LEVEL_DBFS / 20) / rms), -1, 1).astype(np.float32)
 
 
 def piece_bounds(x: np.ndarray) -> list[tuple[float, float]]:
@@ -202,12 +213,28 @@ def run_gemini(x: np.ndarray, bounds, out: Path, parts_file: Path):
 _STAMP = re.compile(r"^\**\[(\d{2}:\d{2}:\d{2})\]\**\s*(.*)$")
 
 
-def timed_lines(text: str) -> list[tuple[int, str]]:
-    return [(parse_ts(m[1]), m[2]) for line in text.splitlines() if (m := _STAMP.match(line.strip())) and m[2]]
+def timed_lines(text: str) -> list[tuple[float, int, str]]:
+    """(time that decides the piece, time shown, text) for every '[hh:mm:ss] text' line."""
+    return [(parse_ts(m[1]), parse_ts(m[1]), m[2]) for line in text.splitlines()
+            if (m := _STAMP.match(line.strip())) and m[2]]
+
+
+def whisper_segments_path(whisper_md: Path) -> Path:
+    return whisper_md.parent / "_versioni" / (whisper_md.stem + ".whisper.segments.json")
+
+
+def whisper_lines(whisper_md: Path) -> list[tuple[float, int, str]]:
+    """Whisper by segment (a few seconds each), each put in the piece that holds its middle.
+    The .md is in paragraphs of up to 90 s: cut by paragraph start, the end of a paragraph that
+    crossed a piece boundary was merged twice. Older transcripts have no segments file: use the .md."""
+    f = whisper_segments_path(whisper_md)
+    if not f.exists():
+        return timed_lines(whisper_md.read_text(encoding="utf-8"))
+    return [((a + b) / 2, int(a), t) for a, b, t in json.loads(f.read_text(encoding="utf-8"))]
 
 
 def window(lines, a, b) -> str:
-    return "\n".join(f"[{fmt_ts(t)}] {s}" for t, s in lines if a <= t < b)
+    return "\n".join(f"[{fmt_ts(shown)}] {s}" for t, shown, s in lines if a <= t < b)
 
 
 def merge_with_claude(prompt: str) -> str:
@@ -243,9 +270,9 @@ def merge_context(whisper_md: Path) -> str:
     return f.read_text(encoding="utf-8") if f.exists() else ""
 
 
-def run_merge(bounds, sources: dict[str, str], parts_file: Path, context: str = "") -> dict:
+def run_merge(bounds, lines: dict[str, list], parts_file: Path, context: str = "") -> dict:
+    """lines: version name -> [(time that decides the piece, time shown, text)]."""
     parts = load_parts(parts_file)
-    lines = {name: timed_lines(text) for name, text in sources.items()}
     for i, (a, b) in enumerate(bounds):
         if str(i) in parts:
             continue
@@ -288,14 +315,14 @@ def make_extras(rec: Path, whisper_md: Path):
 
     parakeet = vd / f"{stem}.parakeet.txt"
     if not parakeet.exists():
-        run_parakeet(x, parakeet)
+        run_parakeet(normalize_level(x), parakeet)
     gemini = vd / f"{stem}.gemini.txt"
     if not gemini.exists():
-        run_gemini(x, bounds, gemini, vd / f"{stem}.gemini.parts.json")
+        run_gemini(x, bounds, gemini, vd / f"{stem}.gemini.parts.json")  # Gemini copes with the raw level
 
-    sources = {"gemini-transcribe": gemini.read_text(encoding="utf-8"),
-               "parakeet": parakeet.read_text(encoding="utf-8"),
-               "whisper-large-v2": whisper_md.read_text(encoding="utf-8")}
+    sources = {"gemini-transcribe": timed_lines(gemini.read_text(encoding="utf-8")),
+               "parakeet": timed_lines(parakeet.read_text(encoding="utf-8")),
+               "whisper-large-v2": whisper_lines(whisper_md)}
     context = merge_context(whisper_md)
     if context:
         log.info("  Merge context: %d words from Glossari", len(context.split()))
