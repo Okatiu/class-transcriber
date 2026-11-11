@@ -112,11 +112,13 @@ def run_parakeet(x: np.ndarray, out: Path):
     t = time.time()
     model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", str(PARAKEET_DIR), providers=["CPUExecutionProvider"])
     vad = onnx_asr.load_vad("silero", providers=["CPUExecutionProvider"])
-    lines = [f"[{fmt_ts(s.start)}] {s.text.strip()}"
-             for s in model.with_vad(vad, batch_size=1, max_speech_duration_s=25,
-                                     min_silence_duration_ms=500, speech_pad_ms=300).recognize(x, sample_rate=SR)
-             if s.text.strip()]
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    segs = [[round(float(s.start), 2), round(float(s.end), 2), s.text.strip()]
+            for s in model.with_vad(vad, batch_size=1, max_speech_duration_s=25,
+                                    min_silence_duration_ms=500, speech_pad_ms=300).recognize(x, sample_rate=SR)
+            if s.text.strip()]
+    # start and end of each line, for the merge (segment_lines); written before the .txt, which marks "done"
+    out.with_name(out.name[:-4] + ".segments.json").write_text(json.dumps(segs, ensure_ascii=False), encoding="utf-8")
+    out.write_text("\n".join(f"[{fmt_ts(a)}] {t}" for a, _, t in segs) + "\n", encoding="utf-8")
     log.info("  Parakeet done in %s", fmt_ts(time.time() - t))
 
 
@@ -223,14 +225,14 @@ def whisper_segments_path(whisper_md: Path) -> Path:
     return whisper_md.parent / "_versioni" / (whisper_md.stem + ".whisper.segments.json")
 
 
-def whisper_lines(whisper_md: Path) -> list[tuple[float, int, str]]:
-    """Whisper by segment (a few seconds each), each put in the piece that holds its middle.
-    The .md is in paragraphs of up to 90 s: cut by paragraph start, the end of a paragraph that
-    crossed a piece boundary was merged twice. Older transcripts have no segments file: use the .md."""
-    f = whisper_segments_path(whisper_md)
-    if not f.exists():
-        return timed_lines(whisper_md.read_text(encoding="utf-8"))
-    return [((a + b) / 2, int(a), t) for a, b, t in json.loads(f.read_text(encoding="utf-8"))]
+def segment_lines(segments: Path, fallback: Path) -> list[tuple[float, int, str]]:
+    """A version by segment ([start, end, text] in a .segments.json), each put in the piece that holds
+    its middle. Placed by its start, text that crossed a piece boundary was merged twice: the end of a
+    Whisper paragraph (up to 90 s in the .md) or of a Parakeet line (up to 25 s).
+    Older transcripts have no segments file: use the stamped lines of `fallback`."""
+    if not segments.exists():
+        return timed_lines(fallback.read_text(encoding="utf-8"))
+    return [((a + b) / 2, int(a), t) for a, b, t in json.loads(segments.read_text(encoding="utf-8"))]
 
 
 def window(lines, a, b) -> str:
@@ -322,8 +324,8 @@ def make_extras(rec: Path, whisper_md: Path):
         run_gemini(normalize_level(x), bounds, gemini, vd / f"{stem}.gemini.parts.json")
 
     sources = {"gemini-transcribe": timed_lines(gemini.read_text(encoding="utf-8")),
-               "parakeet": timed_lines(parakeet.read_text(encoding="utf-8")),
-               "whisper-large-v2": whisper_lines(whisper_md)}
+               "parakeet": segment_lines(vd / f"{stem}.parakeet.segments.json", parakeet),
+               "whisper-large-v2": segment_lines(whisper_segments_path(whisper_md), whisper_md)}
     context = merge_context(whisper_md)
     if context:
         log.info("  Merge context: %d words from Glossari", len(context.split()))
