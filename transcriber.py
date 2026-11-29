@@ -408,14 +408,40 @@ def process_once():
     return extra_versions.process_next((rec, transcript_path(rec)) for rec in all_recordings())
 
 
+def make_dirs():
+    for r in ROOTS:
+        for d in ("Recordings", "Transcripts", "Glossari"):
+            (r / d).mkdir(parents=True, exist_ok=True)
+
+
+def watch(wake=None, on_cycle=None):
+    """Loop forever. `wake` (a threading.Event) cuts the wait short; `on_cycle(started, did_work)`
+    is told when each cycle starts and ends (used by tray.py for the icon)."""
+    log.info("Watching %s", INBOX)
+    while True:
+        try:
+            if on_cycle:
+                on_cycle(True, None)
+            did_work = process_once()
+            if not did_work and not _seen_sizes:
+                release_model()
+            if on_cycle:
+                on_cycle(False, did_work)
+        except Exception:
+            log.exception("Unexpected error in main loop")
+        if wake:
+            wake.wait(POLL_SECONDS)
+            wake.clear()
+        else:
+            time.sleep(POLL_SECONDS)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="process current files and exit")
     args = ap.parse_args()
 
-    for r in ROOTS:
-        for d in ("Recordings", "Transcripts", "Glossari"):
-            (r / d).mkdir(parents=True, exist_ok=True)
+    make_dirs()
 
     if args.once:
         # skip the stability wait for a manual one-shot run
@@ -426,15 +452,7 @@ def main():
         process_once()
         return
 
-    log.info("Watching %s", INBOX)
-    while True:
-        try:
-            did_work = process_once()
-            if not did_work and not _seen_sizes:
-                release_model()
-        except Exception:
-            log.exception("Unexpected error in main loop")
-        time.sleep(POLL_SECONDS)
+    watch()
 
 
 if __name__ == "__main__":
