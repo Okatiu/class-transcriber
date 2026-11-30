@@ -6,7 +6,8 @@ The watcher loop from transcriber.py runs in a background thread; the icon shows
     orange = working (moving, transcribing, extra versions, merge)
     red    = the last cycle logged an error (see the log); turns green again after a clean cycle
 Hover for the last log line. Menu: open transcripts / inbox / log, check now, quit.
-A notification pops up when a merged transcript is ready.
+A notification pops up when a merged transcript is ready, and when Claude can't merge (e.g. login
+expired) so Gemini Flash does it instead.
 
 Run:  .venv\\Scripts\\pythonw tray.py     (start_hidden.vbs does this at login)
 Exit code 0 = quit from the menu (or another watcher already running): start_hidden.vbs stops.
@@ -30,6 +31,7 @@ LABELS = {"idle": "idle, watching", "busy": "working", "error": "error, see the 
 state = "idle"
 last_line = "starting"
 cycle_errors = False
+warned = set()  # warnings already shown for the recording being processed
 wake = threading.Event()
 icon = None
 
@@ -82,6 +84,12 @@ class TrayHandler(logging.Handler):
                     icon.notify(msg[:200], "Class transcriber: error")
             elif msg.startswith(("Moved", "Transcribing", "Extra versions", "Loading Whisper")):
                 set_state("busy")
+                if msg.startswith("Extra versions"):
+                    warned.clear()
+            if msg.startswith("Claude merge failed") and "claude" not in warned and icon is not None:
+                warned.add("claude")  # once per recording: every piece logs it
+                why = "sign in again: run claude, then /login" if "authenticate" in msg else msg[:150]
+                icon.notify(f"Merging with Gemini instead. {why}", "Claude merge failed")
             if msg.startswith("Done") and msg.endswith(")") and " merged.md" in msg and icon is not None:
                 name = msg[len("Done"):].split("  (")[0].strip()
                 icon.notify(name, "Merged transcript ready")
