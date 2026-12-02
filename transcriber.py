@@ -37,6 +37,7 @@ INBOX = Path(r"G:\My Drive\Easy Voice Recorder")
 ISMA = Path(r"G:\My Drive\Documenti\Aeronautica Militare\ISMA")
 M2_ROOT = ISMA / "M2" / "Audio to text notes"   # also holds the shared Glossari/materia_attiva.txt
 ROOTS = [M2_ROOT, ISMA / "M1" / "Audio to text notes", ISMA / "M7" / "Audio to text notes",
+         ISMA / "M5" / "Audio to text notes",
          ISMA / "Voice recording tests"]         # subject "test": name the recording "test ..." on the phone
 DEFAULT_ROOT = M2_ROOT
 
